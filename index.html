@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ぴったり何秒？ゲーム</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff8e8;color:#222;font-family:"UD デジタル 教科書体","UD Digi Kyokasho NK-R","UD Digi Kyokasho N-R","YuKyokasho Yoko","YuKyokasho","BIZ UDPGothic","Hiragino Maru Gothic ProN",sans-serif;-webkit-user-select:none;user-select:none;text-align:center}
+main{max-width:900px;margin:0 auto;padding:16px}
+h1{margin:8px 0 16px;font-size:clamp(26px,6vw,42px)}
+h2{font-size:clamp(22px,5vw,34px);margin:10px 0}
+.card{background:#fff;border-radius:18px;padding:12px;margin:12px 0;box-shadow:0 3px 10px #0001}
+.card h3{margin:0 0 8px}
+button{font:inherit;font-size:20px;border:3px solid #2b6cb0;background:#fff;color:#2b6cb0;border-radius:14px;padding:10px 16px;margin:4px;cursor:pointer;touch-action:manipulation}
+button.on{background:#2b6cb0;color:#fff}
+button.go{background:#e8590c;border-color:#e8590c;color:#fff;font-size:30px;padding:16px 48px}
+input{font:inherit;font-size:22px;padding:6px;border:2px solid #aaa;border-radius:10px;text-align:center}
+input{width:6em}
+.name{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:18px}
+.name input{width:11em}
+#clockbox{position:relative;width:min(70vw,32vh,300px);margin:0 auto 10px}
+#clock{display:block;width:100%;font-variant-numeric:tabular-nums}
+body.duel #clockbox{width:min(46vw,22vh,220px)}
+body.duel .grid .stop{height:21vh}
+body.duel #q{font-size:60px}
+#call{font-size:32px;font-weight:bold;line-height:1.4}
+#call.go{color:#e8590c;font-size:44px}
+body.duel #call{line-height:1.2}
+body.duel #call.go{font-size:34px}
+body.duel .grid .stop{height:19vh}
+#q{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:80px;font-weight:bold;opacity:0}
+.stop{display:block;width:100%;height:36vh;font-size:clamp(40px,12vw,90px);background:#d6336c;border-color:#d6336c;color:#fff;touch-action:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid .stop{margin:0;height:28vh;font-size:clamp(24px,6vw,48px)}
+.grid .stop:disabled{background:#999;border-color:#999}
+table{width:100%;border-collapse:collapse;font-size:clamp(18px,4.5vw,28px);background:#fff}
+td,th{border-bottom:2px solid #eee;padding:8px 4px}
+tr.win{background:#fff3bf}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+"use strict";
+const app = document.getElementById("app");
+const SPEEDS = {slow:{name:"少し遅い",ms:1200}, normal:{name:"ふつう",ms:1000}, fast:{name:"少し速い",ms:800}};
+const cfg = {mode:"A", sec:"auto", input:10, speed:"normal", countA:5, names:[], countB:2};
+let game = null, raf = 0;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const clamp = (v,a,b) => Math.min(b, Math.max(a, Math.round(Number(v)) || a));
+const $ = s => app.querySelector(s);
+let limit = 0;
+// 目標の±5秒以内か（100分の1秒でくらべる）
+const inRange = ms => Math.abs(Math.round(ms/10) - game.target*100) <= 500;
+let buzzes = [];
+// 振動（対応していない端末では何も起きない）
+function buzz(ms){ try{ if(navigator.vibrate) navigator.vibrate(ms); }catch(e){} }
+function stopBuzz(){ buzzes.forEach(clearTimeout); buzzes = []; buzz(0); }
+// スタートから最初の5秒間（目標が5秒なら2秒間）、時計の速さに合わせて振動する
+function scheduleBuzz(step, lead){
+  const until = game.target === 5 ? 2000 : 5000;
+  for(let t=0; t<until; t+=step) buzzes.push(setTimeout(() => buzz(t ? 80 : 300), lead+t));
+}
+function show(html){ clearTimeout(limit); stopBuzz(); document.body.classList.remove("duel"); cancelAnimationFrame(raf); stopTicks(); app.innerHTML = html; window.scrollTo(0,0); }
+function choice(key, list){
+  return list.map(([v,label]) => `<button data-k="${key}" data-v="${v}" class="${cfg[key]==v?"on":""}">${label}</button>`).join("");
+}
+
+function setup(){
+  show(`<h1>⏱ ぴったり何秒？ゲーム</h1>
+  <div class="card"><h3>あそび方</h3>${choice("mode",[["A","1人・じゅんばん"],["B","いっせいに対戦（2〜4人）"]])}</div>
+  <div class="card"><h3>秒数</h3>${choice("sec",[["auto","おまかせ"],["input","自分で決める"]])}
+    <div ${cfg.sec=="input"?"":"hidden"}><input id="sec" type="number" min="5" max="60" inputmode="numeric" value="${cfg.input}"> 秒（5〜60）</div></div>
+  <div class="card"><h3>タイマーの速さ</h3>${choice("speed",[["slow","少し遅い"],["normal","ふつう"],["fast","少し速い"],["secret","ないしょ"]])}</div>
+  <div class="card"><h3>人数</h3>
+    <div ${cfg.mode=="A"?"":"hidden"}><input id="countA" type="number" min="1" max="40" inputmode="numeric" value="${cfg.countA}"> 人（1〜40）</div>
+    <div ${cfg.mode=="B"?"":"hidden"}>${choice("countB",[[2,"2人"],[3,"3人"],[4,"4人"]])}</div>
+    <div id="names"></div></div>
+  <button class="go" id="next">けってい</button>`);
+  app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
+    keep(); cfg[b.dataset.k] = b.dataset.k=="countB" ? +b.dataset.v : b.dataset.v;
+    const y = window.scrollY; setup(); window.scrollTo(0,y);
+  });
+  $("#next").onclick = () => { keep(); newRound(); };
+  nameFields();
+  $("#countA").oninput = e => {
+    const v = +e.target.value;
+    if(Number.isInteger(v) && v>=1 && v<=40){ cfg.countA = v; nameFields(); }
+  };
+  $("#countA").onchange = e => { const v = e.target.value = clamp(e.target.value,1,40);
+    if(v !== cfg.countA){ cfg.countA = v; nameFields(); } // 同じ人数なら作り直さない（入力中の欄が消えないように）
+  };
+}
+// 「〇人目のニックネーム」の入力欄。空欄は「〇番」になる
+function nameFields(){
+  const n = cfg.mode=="A" ? cfg.countA : cfg.countB;
+  $("#names").innerHTML = Array.from({length:n}, (_,i) =>
+    `<label class="name"><span>${i+1}人目のニックネーム</span><input data-n="${i}" type="text" maxlength="10" autocomplete="off" value="${esc(cfg.names[i]||"")}"></label>`).join("");
+  app.querySelectorAll("[data-n]").forEach(el => el.oninput = () => { cfg.names[el.dataset.n] = el.value; });
+}
+function keep(){ cfg.input = clamp($("#sec").value,5,60); cfg.countA = clamp($("#countA").value,1,40); }
+
+function newRound(){
+  const target = cfg.sec=="auto" ? 5 + Math.floor(Math.random()*26) : cfg.input;
+  const keys = Object.keys(SPEEDS);
+  const speed = cfg.speed=="secret" ? keys[Math.floor(Math.random()*keys.length)] : cfg.speed;
+  const n = cfg.mode=="A" ? cfg.countA : cfg.countB;
+  const players = Array.from({length:n}, (_,i) => ({name: (cfg.names[i]||"").trim() || `${i+1}番`, time:null}));
+  game = {target, speed, players, turn:0};
+  cfg.mode=="A" ? readyA() : readyB();
+}
+const header = () => `<h2>時計の<b>0</b>でストップ！（${game.target}秒）</h2>`;
+
+// カチカチ音（その場で合成する。音声ファイルは使わない）
+let audio = null, ticks = [];
+function stopTicks(){ ticks.forEach(o => { try{ o.stop(); }catch(e){} }); ticks = []; }
+function scheduleTicks(step, count){
+  try{
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    audio.resume();
+    for(let i=0;i<count;i++){
+      const t = audio.currentTime + 0.05 + i*step/2000;
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = "triangle"; o.frequency.value = i%2 ? 600 : 900; // カッ・コッ
+      g.gain.setValueAtTime(i%2 ? 0.25 : 0.5, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t+0.08);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t); o.stop(t+0.1); ticks.push(o);
+    }
+  }catch(e){} // 音が出せない端末では、時計だけで遊ぶ
+}
+function clockSvg(){
+  let dots = "";
+  for(let i=0;i<12;i++){
+    const r = i*Math.PI/6;
+    dots += `<circle cx="${100+80*Math.sin(r)}" cy="${100-80*Math.cos(r)}" r="${i%3?3:5}"/>`;
+  }
+  return `<div id="call" aria-live="assertive">よーい…</div><div id="clockbox"><svg id="clock" viewBox="0 0 200 200" role="img" aria-label="カウントの時計">
+    <circle cx="100" cy="100" r="95" fill="#fff" stroke="#2b6cb0" stroke-width="7"/>${dots}
+    <line id="hand" x1="100" y1="112" x2="100" y2="30" stroke="#d6336c" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="100" cy="100" r="6" fill="#d6336c"/>
+    <text id="timer" x="100" y="160" text-anchor="middle" font-size="52" font-weight="bold">${game.target}</text>
+  </svg><div id="q">？</div></div>`;
+}
+// 準備の2拍 → 目標の秒数から3つ減るところまで見せて消す。記録は本物の時間で計る
+function runTimer(){
+  const step = SPEEDS[game.speed].ms, lead = 2*step, n = game.target;
+  const start = performance.now() + lead;
+  const call = $("#call"), clock = $("#clock"), num = $("#timer"), hand = $("#hand"), q = $("#q");
+  scheduleBuzz(step, lead);
+  scheduleTicks(step, 12); // 準備4回 + 3カウント分 + 余韻
+  (function tick(){
+    const e = performance.now() - start;
+    const c = Math.min(3, Math.max(0, Math.floor(e/step)));
+    call.textContent = e<0 ? "よーい…" : "スタート！";
+    call.className = e<0 ? "" : "go";
+    num.textContent = n - c;
+    hand.setAttribute("transform", `rotate(${-(n-c)*6} 100 100)`); // 0で真上
+    const fade = Math.min(1, Math.max(0, (e - 3.5*step)/400));
+    clock.style.opacity = 1 - fade;
+    q.style.opacity = fade;
+    if(fade<1) raf = requestAnimationFrame(tick);
+  })();
+  return start;
+}
+function onPress(btn, fn){
+  btn.addEventListener("pointerdown", e => { e.preventDefault(); fn(); });
+  btn.addEventListener("click", e => { if(e.detail===0) fn(); }); // キーボード操作
+}
+
+function readyA(){
+  const p = game.players[game.turn];
+  show(`${header()}<div class="card"><h2>${esc(p.name)} さんの番</h2><p>${game.turn+1} / ${game.players.length}人目</p>
+    <button class="go" id="start">スタート</button></div><button id="back">設定にもどる</button>`);
+  $("#start").onclick = playA;
+  $("#back").onclick = setup;
+}
+function playA(){
+  const p = game.players[game.turn];
+  show(`${header()}<h2>${esc(p.name)} さん</h2>${clockSvg()}<button class="stop" id="stop">ストップ</button>`);
+  const start = runTimer();
+  onPress($("#stop"), () => {
+    const t = performance.now()-start;
+    if(t < 500 || !inRange(t) || p.time !== null) return; // 範囲外は無反応
+    p.time = t/1000; doneA();
+  });
+  // ＋5秒を過ぎたら押せないので、記録なしで終わる
+  limit = setTimeout(doneA, start - performance.now() + (game.target+5)*1000 + 100);
+}
+function doneA(){
+  if(game.players.length === 1) return results();
+  const p = game.players[game.turn], last = game.turn == game.players.length-1;
+  show(`<h2>${esc(p.name)} さん、${p.time===null?"時間切れ！":"ストップ！"}</h2><p>記録は最後に発表します</p>
+    <div class="card"><button class="go" id="next">${last?"結果発表":"次の人へ"}</button></div>
+    <button id="redo">この人をやり直す</button>`);
+  // ストップの指がそのまま次のボタンに当たらないように、少し待つ
+  const next = $("#next"), redo = $("#redo");
+  next.disabled = redo.disabled = true;
+  setTimeout(() => { next.disabled = redo.disabled = false; }, 700);
+  next.onclick = () => { if(last) return results(); game.turn++; readyA(); };
+  redo.onclick = () => { p.time = null; readyA(); };
+}
+
+function readyB(){
+  show(`${header()}<div class="card"><p>自分の場所（番号）を決めて、準備しよう</p>
+    <button class="go" id="start">いっせいにスタート</button></div><button id="back">設定にもどる</button>`);
+  $("#start").onclick = playB;
+  $("#back").onclick = setup;
+}
+function playB(){
+  game.players.forEach(p => p.time = null);
+  show(`${header()}${clockSvg()}<div class="grid">${
+    game.players.map((p,i) => `<button class="stop" data-i="${i}">${esc(p.name)}<br>ストップ</button>`).join("")
+  }</div><button id="close">しめきって結果を見る</button>`);
+  document.body.classList.add("duel");
+  const start = runTimer();
+  let over = false;
+  const finish = () => { if(!over){ over = true; setTimeout(results, 700); } };
+  app.querySelectorAll(".grid .stop").forEach(b => onPress(b, () => {
+    const p = game.players[b.dataset.i], t = performance.now()-start;
+    if(over || t < 500 || !inRange(t) || p.time !== null) return;
+    p.time = t/1000; b.disabled = true; b.textContent = `${p.name} OK！`;
+    if(game.players.every(q => q.time !== null)) finish();
+  }));
+  $("#close").onclick = finish;
+  limit = setTimeout(finish, start - performance.now() + (game.target+5)*1000 + 100);
+}
+
+function results(){
+  // 表示と同じ小数第2位（100分の1秒）でくらべる。同じ差は同じ順位
+  const list = game.players.map(p => {
+    const cs = p.time===null ? null : Math.round(p.time*100);
+    const diff = cs===null ? Infinity : cs - game.target*100;
+    return {...p, cs, diff};
+  }).sort((a,b) => Math.abs(a.diff)-Math.abs(b.diff));
+  let rank = 0;
+  const rows = list.map((p,i) => {
+    if(i==0 || Math.abs(p.diff)!==Math.abs(list[i-1].diff)) rank = i+1;
+    if(p.cs===null) return `<tr><td>－</td><td>${esc(p.name)}</td><td colspan="2">記録なし</td></tr>`;
+    const time = `<td>${(p.cs/100).toFixed(2)}秒</td>`;
+    const d = (p.diff>0?"+":p.diff<0?"−":"±") + (Math.abs(p.diff)/100).toFixed(2);
+    return `<tr class="${rank==1?"win":""}"><td>${rank==1?"👑":""}${rank}位</td><td>${esc(p.name)}</td>${time}<td>${d}秒</td></tr>`;
+  }).join("");
+  show(`<h1>結果発表</h1><h2>目標：${game.target}秒</h2><p>目標の±5秒より外のタッチは反応しません</p>
+    <table><tr><th>順位</th><th>名前</th><th>記録</th><th>差</th></tr>${rows}</table>
+    <p><button class="go" id="again">もう一回</button><br><button id="back">設定にもどる</button></p>`);
+  $("#again").onclick = newRound;
+  $("#back").onclick = setup;
+}
+setup();
+</script>
+</body>
+</html>
